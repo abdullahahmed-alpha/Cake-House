@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Cake House | Add Items</title>
+<style>
+:root{--bg:#fdf8ec;--ink:#5b2507;--pink:#ecd9c2;--gold:#d9b68c;--soft:#f5eadb}
+*{box-sizing:border-box}
+body{font-family:system-ui,sans-serif;background:var(--bg);color:var(--ink);max-width:520px;margin:auto;padding:16px;line-height:1.5}
+input,textarea,button{font:inherit;width:100%;padding:10px 12px;margin-top:8px;border:1px solid #e5d3bd;border-radius:10px;background:#fff;color:var(--ink)}
+button{background:var(--ink);color:var(--bg);cursor:pointer}
+button:disabled{opacity:.5}
+.row{display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid #e5d3bd}
+.row span{flex:1}.row button{width:auto;margin:0}
+#msg{position:sticky;top:0;background:var(--soft);padding:8px 12px;border-radius:10px}
+#msg:empty{display:none}
+details{margin:12px 0}
+</style>
+</head>
+<body>
+<h2>Cake House: Add Items</h2>
+<p id="msg"></p>
+<details id="setup"><summary>GitHub setup (first time only)</summary>
+<input id="owner" placeholder="GitHub username">
+<input id="repo" placeholder="Repository name, e.g. cake-shop">
+<input id="token" type="password" placeholder="GitHub token">
+<button id="connect">Save and connect</button>
+</details>
+<form id="f">
+<h3 id="title">New item</h3>
+<input name="name" placeholder="Item name" required>
+<input name="price" type="number" min="0" placeholder="Price in Rs. (empty = price on request)">
+<input name="col" list="cl" placeholder="Collection, e.g. Birthday Cakes" required>
+<datalist id="cl"></datalist>
+<textarea name="desc" placeholder="Description"></textarea>
+<label>Photo <input name="photo" type="file" accept="image/*"></label>
+<button id="save">Save item</button>
+<button type="button" id="cancel" hidden>Cancel edit</button>
+</form>
+<h3>Your items</h3>
+<div id="list"></div>
+<p><a href="index.html">View website</a></p>
+<script>
+const $ = s => document.querySelector(s);
+const esc = v => String(v??"").replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
+const get = k => {try{return localStorage.getItem(k)||""}catch{return ""}};
+let items = [], editing = null;
+$("#owner").value = get("ch_owner") || (location.hostname.endsWith(".github.io") ? location.hostname.split(".")[0] : "");
+$("#repo").value = get("ch_repo") || (location.hostname.endsWith(".github.io") ? location.pathname.split("/")[1] : "");
+$("#token").value = get("ch_token");
+const say = t => $("#msg").textContent = t;
+const b64 = t => btoa(Array.from(new TextEncoder().encode(t),c=>String.fromCharCode(c)).join(""));
+function api(path,opt={},type="application/vnd.github.object+json"){
+  return fetch(`https://api.github.com/repos/${$("#owner").value.trim()}/${$("#repo").value.trim()}${path}`,
+    {...opt,cache:"no-store",headers:{Authorization:`Bearer ${$("#token").value.trim()}`,Accept:type}});
+}
+async function put(path,content,message,sha){
+  const r = await api("/contents/"+path,{method:"PUT",body:JSON.stringify({message,content,sha})});
+  if(!r.ok) throw Error(`GitHub error ${r.status}. Check the token and repository name.`);
+}
+async function read(){
+  const meta = await api("/contents/items.json");
+  if(meta.status===404) return {list:[]};
+  if(!meta.ok) throw Error(`GitHub error ${meta.status}. Check the token and repository name.`);
+  const raw = await api("/contents/items.json",{},"application/vnd.github.raw+json");
+  if(!raw.ok) throw Error("Could not read items.");
+  return {list:await raw.json(), sha:(await meta.json()).sha};
+}
+async function change(fn,message){
+  const {list,sha} = await read();
+  const next = fn(list);
+  await put("items.json",b64(JSON.stringify(next,null,1)),message,sha);
+  items = next; show();
+}
+function show(){
+  $("#cl").innerHTML = [...new Set(items.map(p=>p.col))].map(c=>`<option value="${esc(c)}">`).join("");
+  $("#list").innerHTML = items.map(p=>`<div class="row"><span><b>${esc(p.name)}</b><br><small>${esc(p.col)} · ${p.price?"Rs. "+p.price:"On request"}</small></span><button data-edit="${p.id}">Edit</button><button data-del="${p.id}">Delete</button></div>`).join("") || "<p>No items yet.</p>";
+}
+async function photo(file){
+  const img = await createImageBitmap(file), k = Math.min(1,900/Math.max(img.width,img.height));
+  const c = document.createElement("canvas"); c.width = img.width*k; c.height = img.height*k;
+  const x = c.getContext("2d"); x.fillStyle="#fff"; x.fillRect(0,0,c.width,c.height); x.drawImage(img,0,0,c.width,c.height);
+  return c.toDataURL("image/jpeg",.8).split(",")[1];
+}
+function reset(){ editing=null; $("#f").reset(); $("#title").textContent="New item"; $("#cancel").hidden=true; }
+async function connect(){
+  if(!$("#token").value) { $("#setup").open = true; return; }
+  say("Connecting...");
+  try{
+    const r = await api("");
+    if(!r.ok) throw Error(`GitHub error ${r.status}. Check the token and repository name.`);
+    items = (await read()).list; show(); say("Connected.");
+    try{["owner","repo","token"].forEach(k=>localStorage.setItem("ch_"+k,$("#"+k).value.trim()))}catch{}
+  }catch(e){ say(e.message); $("#setup").open = true; }
+}
+$("#connect").onclick = connect;
+$("#cancel").onclick = reset;
+$("#f").onsubmit = async e => {
+  e.preventDefault(); const F = e.target.elements; $("#save").disabled = true; say("Saving...");
+  try{
+    const item = {id:editing||"p"+Date.now(), name:F.name.value.trim(), price:+F.price.value||0, col:F.col.value.trim(), desc:F.desc.value.trim()};
+    if(F.photo.files[0]){
+      item.photo = `photos/${item.id}-${Date.now()}.jpg`;
+      await put(item.photo, await photo(F.photo.files[0]), "Add photo");
+    }
+    await change(list=>{
+      const i = list.findIndex(p=>p.id===item.id);
+      if(i<0) list.push({photo:"",...item}); else list[i] = {...list[i],...item};
+      return list;
+    },"Save "+item.name);
+    reset(); say("Saved. It will show on the website in 1–2 minutes.");
+  }catch(err){ say(err.message) }
+  $("#save").disabled = false;
+};
+$("#list").onclick = async e => {
+  const d = e.target.dataset;
+  if(d.edit){
+    const p = items.find(x=>x.id===d.edit), F = $("#f").elements; reset(); editing = p.id;
+    ["name","col","desc"].forEach(k=>F[k].value=p[k]); F.price.value = p.price||"";
+    $("#title").textContent="Edit item"; $("#cancel").hidden=false; scrollTo(0,0);
+  }
+  if(d.del && confirm("Delete this item?")){
+    say("Deleting...");
+    try{ await change(list=>list.filter(p=>p.id!==d.del),"Delete item"); say("Deleted.") }catch(err){ say(err.message) }
+  }
+};
+show(); connect();
+</script>
+</body>
+</html>
